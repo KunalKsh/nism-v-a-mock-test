@@ -132,6 +132,18 @@
                         </div>
                     </div>
 
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">Question Section</label>
+                        <div class="relative">
+                            <i data-lucide="layers" class="w-5 h-5 absolute left-3 top-3 text-slate-400"></i>
+                            <select id="exam-section" class="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-nism-600 focus:border-nism-600 outline-none text-sm bg-white">
+                                <option value="ALL">Full Bank: 100 random from all 579 questions</option>
+                                <option value="PDF">PDF Questions: 100 random from the 250 Practice Set 1–5 questions (new mix every attempt)</option>
+                            </select>
+                        </div>
+                        <p class="text-[11px] text-slate-500 mt-1.5">Works with any timer mode. In the PDF section, questions you haven't seen yet are picked first, so about 3 attempts cover all 250.</p>
+                    </div>
+
                     <div id="gsheet-status-card" class="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs text-slate-600">
                         <div class="flex items-center space-x-2">
                             <i data-lucide="database" class="w-4 h-4 text-emerald-600"></i>
@@ -147,6 +159,7 @@
                         </div>
                         <ul class="list-disc list-inside space-y-1 text-slate-700">
                             <li><strong>Dynamic Sampling:</strong> 100 random questions selected from a bank of 579 questions (includes all 250 questions from Practice Sets 1–5) on every attempt.</li>
+                            <li><strong>PDF Questions Section:</strong> choose it under 'Question Section' to practise only the 250 questions from Practice Sets 1–5. Each attempt draws a fresh mix of 100.</li>
                             <li><strong>Double Randomization:</strong> Both the 100 questions and their options are shuffled. Includes True/False and 'Both (a) and (b)' questions in the NISM format.</li>
                             <li><strong>Passing Standard:</strong> 50% (50 marks out of 100 required to pass), same as the actual NISM V-A exam.</li>
                             <li><strong>Scoring Rules:</strong> 1 mark per correct answer; 0 for incorrect or unanswered questions (No negative marking).</li>
@@ -170,7 +183,7 @@
                 <div class="flex items-center space-x-2">
                     <span id="exam-user-display" class="font-bold text-slate-800 text-sm">Candidate Name</span>
                     <span class="text-slate-300">|</span>
-                    <span class="text-xs bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md text-slate-600 font-medium">NISM VA Test Session</span>
+                    <span id="exam-section-badge" class="text-xs bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md text-slate-600 font-medium">NISM VA Test Session</span>
                 </div>
 
                 <div class="flex items-center space-x-4">
@@ -8327,12 +8340,43 @@ function doPost(e) {
             return arr;
         }
 
-        function generateFresh50QuestionSet() {
-            // Shuffle the entire master bank of 579 questions
-            const shuffledBank = fisherYatesShuffle(MASTER_QUESTION_BANK);
-            
-            // Pick 50 questions
-            const selected = shuffledBank.slice(0, EXAM_SIZE);
+        const SECTION_LABELS = {
+            ALL: "Full Bank (579 Qs)",
+            PDF: "PDF Questions (Practice Sets 1–5)"
+        };
+
+        function getSectionPool(section) {
+            if (section === 'PDF') return MASTER_QUESTION_BANK.filter(q => q.source && q.source.indexOf('Practice Set') === 0);
+            return MASTER_QUESTION_BANK;
+        }
+
+        // Remembers which questions this browser has already been served in a section,
+        // so unseen questions are picked first. Falls back to pure random if storage is unavailable.
+        function readSeen(section) {
+            try { return new Set(JSON.parse(localStorage.getItem('nism_seen_' + section) || '[]')); } catch (e) { return new Set(); }
+        }
+        function writeSeen(section, ids) {
+            try { localStorage.setItem('nism_seen_' + section, JSON.stringify([...ids])); } catch (e) { /* ignore */ }
+        }
+
+        function generateFresh50QuestionSet(section) {
+            section = section || 'ALL';
+            const pool = getSectionPool(section);
+            const size = Math.min(EXAM_SIZE, pool.length);
+            let seen = readSeen(section);
+            let unseen = pool.filter(q => !seen.has(q.id));
+            if (unseen.length === 0) { seen = new Set(); unseen = pool.slice(); }
+
+            // Unseen questions first (shuffled), topped up with random already-seen ones if needed
+            let selected = fisherYatesShuffle(unseen).slice(0, size);
+            if (selected.length < size) {
+                const chosen = new Set(selected.map(q => q.id));
+                const rest = fisherYatesShuffle(pool.filter(q => !chosen.has(q.id))).slice(0, size - selected.length);
+                selected = fisherYatesShuffle(selected.concat(rest));
+                seen = new Set();   // a full cycle is complete; start a new one
+            }
+            selected.forEach(q => seen.add(q.id));
+            writeSeen(section, seen);
 
             // Deep clone and shuffle option choices for each question
             return selected.map((q) => {
@@ -8365,14 +8409,16 @@ function doPost(e) {
             const email = document.getElementById('candidate-email').value.trim();
             const arn = document.getElementById('candidate-arn').value.trim();
             const duration = parseInt(document.getElementById('exam-duration').value);
+            const sectionEl = document.getElementById('exam-section');
+            const section = sectionEl ? sectionEl.value : 'ALL';
 
             if (!name || !email) {
                 showCustomDialog("Required Information", "Please enter your full name and email address to start.", false);
                 return;
             }
 
-            // Generate FRESH 50 QUESTIONS from the 579 pool
-            const dynamicQuestions = generateFresh50QuestionSet();
+            // Generate a FRESH set of 100 questions from the chosen section
+            const dynamicQuestions = generateFresh50QuestionSet(section);
 
             currentSession = {
                 candidateName: name,
@@ -8380,6 +8426,7 @@ function doPost(e) {
                 candidateArn: arn || "N/A",
                 gsUrl: getActiveGSUrl(),
                 questions: dynamicQuestions,
+                section: section,
                 userAnswers: {},
                 reviewStatus: {},
                 visitedStatus: { 0: true },
@@ -8400,6 +8447,8 @@ function doPost(e) {
             document.getElementById('screen-exam').classList.remove('hidden');
 
             document.getElementById('exam-user-display').innerText = name;
+            const sectionBadge = document.getElementById('exam-section-badge');
+            if (sectionBadge) sectionBadge.innerText = SECTION_LABELS[section] || 'NISM VA Test Session';
             
             if (duration > 0) {
                 startTimer();
@@ -8631,7 +8680,7 @@ function doPost(e) {
                 : "px-3.5 py-1 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800 border border-rose-300";
 
             document.getElementById('result-timestamp').innerText = currentSession.endTime.toLocaleString();
-            document.getElementById('result-candidate-info').innerText = `Candidate: ${currentSession.candidateName} (${currentSession.candidateEmail}) | ARN/Phone: ${currentSession.candidateArn}`;
+            document.getElementById('result-candidate-info').innerText = `Candidate: ${currentSession.candidateName} (${currentSession.candidateEmail}) | ARN/Phone: ${currentSession.candidateArn} | Section: ${SECTION_LABELS[currentSession.section] || 'Full Bank'}`;
 
             document.getElementById('res-score-num').innerText = currentSession.score;
             document.getElementById('res-score-pct').innerText = `${currentSession.percentage}%`;
@@ -8805,7 +8854,8 @@ function doPost(e) {
                 timeTaken: document.getElementById('stat-time').innerText,
                 correctCount: currentSession.score,
                 incorrectCount: Object.keys(currentSession.userAnswers).length - currentSession.score,
-                unansweredCount: EXAM_SIZE - Object.keys(currentSession.userAnswers).length
+                unansweredCount: EXAM_SIZE - Object.keys(currentSession.userAnswers).length,
+                testSection: SECTION_LABELS[currentSession.section] || 'Full Bank'
             };
 
             try {
@@ -8834,8 +8884,8 @@ function doPost(e) {
         */
         function downloadCSVReport() {
             let csvContent = "data:text/csv;charset=utf-8,";
-            csvContent += "Candidate Name,Email,ARN/Phone,Score,Total,Percentage,Status,Time Taken,Date\n";
-            csvContent += `"${currentSession.candidateName}","${currentSession.candidateEmail}","${currentSession.candidateArn}",${currentSession.score},${EXAM_SIZE},${currentSession.percentage}%,${currentSession.isPassed ? "PASS" : "FAIL"},"${document.getElementById('stat-time').innerText}","${new Date().toLocaleDateString()}"\n\n`;
+            csvContent += "Candidate Name,Email,ARN/Phone,Section,Score,Total,Percentage,Status,Time Taken,Date\n";
+            csvContent += `"${currentSession.candidateName}","${currentSession.candidateEmail}","${currentSession.candidateArn}","${SECTION_LABELS[currentSession.section] || 'Full Bank'}",${currentSession.score},${EXAM_SIZE},${currentSession.percentage}%,${currentSession.isPassed ? "PASS" : "FAIL"},"${document.getElementById('stat-time').innerText}","${new Date().toLocaleDateString()}"\n\n`;
 
             csvContent += "QNo,Module,Question,User Answer,Correct Answer,Status,Rationale\n";
             currentSession.questions.forEach((q, idx) => {
